@@ -5,12 +5,32 @@
 ## 会话与常用流程
 
 - 编辑器必须正在运行并连接 MCP 本机桥。`get_editor_state` 返回离线错误时，先让用户启动或重新连接桌面应用；MCP stdio 服务与桌面应用可分别运行。
-- 先 `get_editor_state` 确认工程（`projectMode`、`activeFolderProject`、`showProjectManager`）、播放头、画布、时间轴弹幕范围（`timelineRange`）与选择范围；需要检查具体对象时用 `list_danmakus`。
+- 先 `get_editor_state` 确认工程（`projectMode`、`activeFolderProject`、`showProjectManager`）、画布、时间轴弹幕范围（`timelineRange`）与选择范围；需要检查具体对象时用 `list_danmakus`。
 - 若 `ready` 为 `false`（应用停留在启动工程管理界面），或需要切换/新建/导入/管理工程，可直接使用文件系统与工程管理工具：先调 `get_file_system_state` 查看 `defaultProjectsDir`、已注册的 `projects`、日志目录与全局设置，再按需要调用 `create_folder_project`、`load_folder_project`、`import_folder_project`、`import_single_project`、`import_xml_danmakus` 或 `skip_folder_project` 进入编辑状态；若需向用户确认打开哪个工程，也应先读取工程列表再询问。
 - 所有工程/文件系统 MCP 工具与 `src/components/preference/projectManager.vue` 复用同一套 store 动作与 UI 同步逻辑，会刷新工程管理列表、关闭工程管理弹窗并记录非阻塞日志/告警，但不会弹出阻塞人工点击的确认对话框。
-- 普通字段编辑和工具栏操作默认作用于当前选择。可先用 `select_by_command` 筛选（支持 `id:"'1','2'"` 等条件，MCP 调用时可省略 `/s`），也可在读取弹幕时用 ID 列表缩小检查范围。需要预先排版对齐或估算底板宽度时，可先用只读工具 `measure_text` 获取渲染宽高和居中参考坐标。
-- 创建或编辑后检查操作结果的新增、修改、删除和选中 ID；需要视觉检查时调用 `get_frame`。创建成功会自动分配新 ID 并选中新弹幕。
-- 不要把 `get_frame` 当作截图当前播放头：它渲染传入的 `timeMs`，不会改变主窗口播放头或工程。
+- 普通字段编辑和工具栏操作默认作用于当前选择。可先用 `select_by_command` 筛选（支持 `id:"1~3,7,19"`、`startTime:"1000~3000"`、`all`、`none` 等条件，MCP 调用时可省略 `/s`），也可在读取弹幕时用压缩 ID 字符串或 `idsPath` 缩小检查范围。需要预先排版对齐或估算底板宽度时，可先用只读工具 `measure_text` 获取渲染宽高和居中参考坐标（批量条目建议通过 `inputPath`/`outputPath` 文件交互）。
+- 创建或编辑后检查操作结果的新增、修改、删除和选中 ID（均以紧凑范围字符串返回，例如 `"1~3,7,19"`）；需要视觉检查时调用 `get_frame`（支持 `outputPath` 落盘，默认 `returnImage=false` 不占图像上下文）。创建成功会自动分配新 ID 并选中新弹幕。
+
+## 程序生成与外部文件交互模式（推荐）
+
+当任务涉及大量弹幕的生成、排版测量、全量检查或批量计算时，**强烈建议采用“脚本计算 + 本机文件 I/O”工作流**，避免在模型上下文中直接构造或分页拉取大段 JSON：
+
+1. **导出当前工程数据进行本地分析**：用 `list_danmakus({ selectedOnly: false, outputPath: "tmp/current.json" })`（或 `get_history_snapshot` / `get_editor_logs` / `list_history_snapshots` 传 `outputPath`）一次性由桌面端写出完整数据，不受单页 500 条限制；只需要 ID 列表时用 `idsOnly: true` 获取压缩范围字符串。
+2. **脚本预处理与批量文字测量**：用 Python/Node 脚本生成待测量条目 JSON（最多 2000 条），传给 `measure_text({ inputPath: "tmp/measure_in.json", outputPath: "tmp/measure_out.json" })`，脚本直接读取 `measure_out.json` 中的 `rawWidth`/`rawHeight`/`centerX`/`centerY` 进行精确排版。
+3. **脚本生成并导入弹幕 / 批量更新**：
+   - 复杂动画/非单一公式/大量弹幕：脚本计算好完整弹幕数组后写入 JSON 文件，调用 `create_danmakus({ jsonPath: "tmp/out.json" })`——文件由桌面端直接读取，**不经过 900 KiB HTTP 桥接上限**，单次支持最多 **32 MiB / 10,000 条**。
+   - 规则生成或批量多步更新：`create_generated_danmakus({ inputPath: "tmp/gen_rules.json" })` 与 `apply_field_updates({ inputPath: "tmp/steps.json" })` 均支持从 JSON 文件读取规则与步骤。
+   - 批量删除：支持传入压缩 ID 字符串 `delete_danmakus({ ids: "1~3,7,19" })` 或通过 `inputPath` 读取包含 ID 列表 / `danmakus` 的 JSON 文件。
+4. **帧检查留痕**：用 `get_frame({ timeMs: 1500, outputPath: "tmp/frame_1500.jpg" })` 保存 JPEG 帧文件；需要模型查看画面时省略 `outputPath` 或显式传 `returnImage: true`。
+
+## 返回格式与 ID 范围压缩
+
+为大幅降低上下文 Token 占用，MCP 返回遵循以下紧凑规范：
+- **紧凑 JSON 文本**：工具返回使用单行紧凑 JSON，且不附带重复的 `structuredContent`。
+- **空值与冗余字段省略**：编辑结果中空的 `changedIds`、`createdIds`、`warnings` 会自动省略（非空时同时附带 `changedCount` / `createdCount`）；`get_editor_state`、`get_file_system_state` 和视频导出状态会省略 `null` 字段与未使用的媒体信息。
+- **ID 列表压缩**：`get_editor_state.selectedIds`、所有编辑操作返回的 `changedIds`/`createdIds`/`selectedIds`、`list_danmakus({ idsOnly: true })` / `list_danmakus({ outputPath })` 返回的 `ids`，以及 `list_history_snapshots` 中的 ID 列表，统一压缩为逗号分隔的范围字符串，例如 `"1~3,7,19"`（空选择为 `""`；带前导零或含特殊字符的非规范字符串 ID 会保留单引号字面量如 `"'007'"`）。
+- 压缩后的字符串可直接用于 `select_by_command`（`id:"1~3,7,19"`）、`list_danmakus.ids` 与 `delete_danmakus.ids`。
+- `get_frame` 按显式传入的 `timeMs` 渲染画面，不依赖也不会改变主窗口播放状态或工程。
 - `save_folder_project` 与 `backup_folder_project` 只适用于文件夹工程；单文件工程会返回错误。
 - `reload_app` 会调用前端 `window.location.reload()`，立即清空内存中的所有历史快照（`historySnapshots`）与未保存的编辑状态并回到启动阶段（`ready=false`），仅在界面卡死、状态严重损坏等极特殊情况下使用；若当前有重要修改，先尽量保存或备份文件夹工程。
 
@@ -49,8 +69,7 @@
 
 ```json
 {
-  "danmaku": { "...": "一个弹幕对象" },
-  "relativeToCurrentTime": false
+  "danmaku": { "...": "一个弹幕对象" }
 }
 ```
 
@@ -59,11 +78,11 @@
 ```json
 {
   "jsonPath": "C:/path/to/danmakus.json",
-  "relativeToCurrentTime": true
+  "alignToTimeMs": 5000
 }
 ```
 
-`danmaku` 与 `jsonPath` 必须二选一。文件可包含一个弹幕对象、弹幕数组，或包含 `danmakus` 数组的工程 JSON；相对文件路径按 MCP 服务工作目录解析。`relativeToCurrentTime=false` 保留输入的绝对 `startTime`，只分配新 ID 后添加。设为 `true` 时把整批最早的弹幕对齐到当前播放头，并按插入规则分配层级。
+`danmaku` 与 `jsonPath` 必须二选一。文件可包含一个弹幕对象、弹幕数组，或包含 `danmakus` / `items` 数组的工程 JSON（支持最大 **32 MiB**、最多 **10,000 条**，由桌面端直接读取，不受 900 KiB 桥接上限限制）；相对文件路径按 MCP 服务工作目录解析。省略 `alignToTimeMs` 时保留输入的绝对 `startTime`，只分配新 ID 后添加；传入 `alignToTimeMs`（毫秒）时把整批最早的弹幕对齐到该时间点，并按插入规则分配层级。
 
 ## `create_generated_danmakus`
 
@@ -72,7 +91,6 @@
 ```json
 {
   "quantity": 4,
-  "relativeToCurrentTime": false,
   "rules": {
     "startTime": { "mode": "relative", "start": 1000, "step": "+250" },
     "transform.start.x": { "mode": "range", "start": 0, "end": 800 },
@@ -89,7 +107,7 @@
 }
 ```
 
-`quantity` 是 1–1000 的整数；`rules` 至少提供一个字段。未指定的字段继续使用 creationTools 默认值。所有规则对象都严格校验，未知字段、未知模式或额外属性会被拒绝。
+`quantity` 是 1–10000 的整数；`rules` 至少提供一个字段。也可直接传 `inputPath`（JSON 文件包含 `{ quantity, rules, alignToTimeMs? }`，与内联 `quantity`/`rules` 二选一；内联或文件 `cycle.values` 最多支持 10,000 项）。省略 `alignToTimeMs` 时保留生成规则的绝对 `startTime`；传入 `alignToTimeMs`（毫秒）时把整批最早的生成弹幕对齐到该时间点，并按插入规则分配层级。未指定的字段继续使用 creationTools 默认值。所有规则对象都严格校验，未知字段、未知模式或额外属性会被拒绝。
 
 ### 支持字段和模式
 
@@ -126,7 +144,7 @@
 
 文本和字体值为字符串；描边值为布尔值；缓动仅接受 `speedup` 或 `speeddown`。循环长度可以小于 `quantity`，到末尾后从第一项重复。
 
-未覆盖字段的默认值来自 creationTools：Layer 从 0 开始每条加 1；开始时间从当前播放头开始每条加 100 ms；字号 60；起终点坐标、旋转、延迟为 0；颜色从 `#FFFFFF` 到 `#FFAA00`；透明度从 1 到 1；生存时间 1000 ms；运动时间 500 ms；字体 `Microsoft YaHei`；描边关闭；缓动 `speedup`；默认文本为“欢迎使用高级创建工具”。明确传入规则可覆盖对应默认值。
+未覆盖字段的默认值来自 creationTools：Layer 从 0 开始每条加 1；开始时间从 `alignToTimeMs ?? 0`（省略 `alignToTimeMs` 时为 `0 ms`）开始每条加 100 ms；字号 60；起终点坐标、旋转、延迟为 0；颜色从 `#FFFFFF` 到 `#FFAA00`；透明度从 1 到 1；生存时间 1000 ms；运动时间 500 ms；字体 `Microsoft YaHei`；描边关闭；缓动 `speedup`；默认文本为“欢迎使用高级创建工具”。明确传入规则可覆盖对应默认值。
 
 ### 表达式与可用变量
 
@@ -137,8 +155,10 @@
 - `i`：当前生成索引，从 0 开始。
 - `n`：生成数量。
 - `t`：归一化进度；数量大于 1 时为 `i / (n - 1)`，否则为 0。
-- `width`、`height`：当前工程画布尺寸。
 - `pi`、`e`：math.js 常量。
+- `width`、`height`：当前工程画布尺寸。
+- `rawWidth`、`rawHeight`：当前弹幕未旋转时的实际排版宽高（依赖 `content.text`、`content.size`、`content.font`）
+- `boxWidth`、`boxHeight`：当前弹幕经 `transform.zRotate` 旋转后的视觉包围盒宽高（依赖 `content.text`、`content.size`、`content.font`、transform.zRotate）
 - `bezier(x1, y1, x2, y2, t)`：三阶贝塞尔缓动函数。
 - `seededRandom(seed, index?)`：确定性伪随机函数，返回 `[0, 1)` 区间浮点数。省略 `index` 时自动使用当前索引 `i`；需要同一生成项多个独立随机通道时可传入偏移（例如 `seededRandom(42, i * 2 + 1)`）。
 - 其他生成字段路径：例如 `transform.start.x`、`startTime`。引用的是同一索引的生成值；数值计算应引用数值字段。字段引用会自动确定计算依赖，直接自引用或循环引用会报错。
@@ -169,8 +189,11 @@
 字段编辑表达式使用别名：`layer`、`startTime`、`size`、`startX`、`startY`、`endX`、`endY`、`zRotate`、`yRotate`、`opacityFrom`、`opacityTo`、`duration`、`moveDuration`、`delay`。这些别名与创建规则用的带点字段路径作用域不同。
 颜色可使用普通十六进制色值或 Alpha 混合格式，例如 `FFFFFF@0.5`。
 
-`select_by_command` 使用筛选语法：`;` 分隔 OR 规则组，`,` 分隔 AND 条件，在双引号内 `,` 的含义相反为 OR；数值范围写 `数值/表达式~数值/表达式`，严格匹配用单引号（数值字段或 `id` 精确匹配也需单引号，如 `id:"'1','2'"`、`startTime:"'6250'"`），正则用尖括号，当前选择：`selecting`
-例如 `endX:"startX~startX+200,'300'",text:"<^sample>";selecting`，意为 新选择项 = (向右移动小于200 || endX为300) && 文本字段以sample开头 || 当前选择项
+`select_by_command` 使用筛选语法：`;` 分隔 OR 规则组，`,` 分隔 AND 条件，在双引号内 `,` 的含义相反为 OR：
+- **规则组关键字**：`all`（匹配全部弹幕）、`none`（清空选择）、`selecting`（保持当前选择）。
+- **`id` 与数值字段统一支持**：单个数值或表达式（如 `id:"7"`、`startTime:"1000"`，**无需加单引号**）、闭区间（`id:"1~3,7,19"`、`endX:"startX~startX+200"`）、半开区间（`id:"10~"`、`startTime:"~3000"`）。
+- **字符串/正则/布尔/缓动**：严格匹配写单引号（非数字 ID 或文本精确匹配，如 `id:"'007'"`、`text:"'hello'"`），正则用尖括号 `<...>`；`stroke` 可直接写 `true`/`false`，`easing` 可直接写 `speedup`/`speeddown`。
+例如 `id:"1~3,7,19"` 或 `endX:"startX~startX+200,300",text:"<^sample>";selecting`，意为 新选择项 = (向右移动小于等于200 || endX为300) && 文本字段以sample开头 || 当前选择项。
 
 ## 工程文件系统与应用控制
 
@@ -209,7 +232,7 @@ MCP 视频导出（`export_video`、`get_video_export_status`、`cancel_video_ex
 
 | 工具名与接收结构 | 参数意义和用途 |
 | --- | --- |
-| `get_editor_state({})` | 无参数。读取当前编辑会话、`projectMode`、`activeFolderProject`、`showProjectManager`、播放头、画布、媒体信息（`media`：`hasMedia`/`filePath`/`durationMs`）、时间轴弹幕范围（`timelineRange`）、视频导出全局开关与任务状态（`useWebglVideoExport`、`videoExport`）和选择状态。 |
+| `get_editor_state({})` | 无参数。读取当前编辑会话、`projectMode`、`activeFolderProject`、`showProjectManager`、画布、媒体信息（`media`）、时间轴弹幕范围（`timelineRange`）、视频导出全局开关与任务状态（`useWebglVideoExport`、`videoExport`）和压缩后的 `selectedIds`（如 `"1~3,7,19"`）。 |
 | `get_file_system_state({})` | 无参数。读取应用配置路径、日志目录、默认工程目录（`defaultProjectsDir`）、全局设置和已注册文件夹工程列表（`projects`），并同步刷新界面列表；`ready=false` 时可用。 |
 | `check_folder_project_path({name, parentDir?})` | 检查指定父目录（省略时取默认工程目录）下按工程名安全化后的工程路径是否已存在。 |
 | `create_folder_project({name, parentDir?, fromCurrent?, fromProjectPath?, mediaPath?, copyMedia?, description?})` | 创建文件夹工程并立即加载、刷新列表、重置历史快照且关闭工程管理弹窗。`fromCurrent` 与 `fromProjectPath` 互斥；`copyMedia` 默认 `true`。 |
@@ -221,21 +244,20 @@ MCP 视频导出（`export_video`、`get_video_export_status`、`cancel_video_ex
 | `import_xml_danmakus({xmlPath})` | 读取本机 `.xml` 弹幕文件并按当前画布与设置解析，切换到单文件模式、重置历史快照、触发缓冲重构并关闭工程管理弹窗。 |
 | `skip_folder_project({})` | 无参数。启动阶段（`ready=false`）跳过文件夹工程并进入单文件模式（加载本地缓存如有）；非启动阶段仅关闭工程管理弹窗。 |
 | `reload_app({})` | 无参数。触发前端 `window.location.reload()`；会清空所有历史快照与未保存状态并回到 `ready=false`，仅极特殊情况使用。 |
-| `measure_text({text XOR items, font?, size?, zRotate?, stroke?})` | 只读测量文本在当前编辑器渲染层的像素宽高（`rawWidth`/`rawHeight`）、`zRotate` 包围盒宽高（`width`/`height`）与居中参考坐标（`centerX`/`centerY`）。传 `text` 测单条，或传 `items` 批量测量。 |
-| `list_danmakus({selectedOnly?, ids?, offset?, limit?})` | `selectedOnly` 只读取当前选择；`ids` 限定弹幕 ID；`offset`、`limit` 用于分页。读取当前选择或全部弹幕。 |
+| `measure_text({text XOR items XOR inputPath, font?, size?, zRotate?, stroke?, outputPath?})` | 只读测量文本在当前编辑器渲染层的像素宽高（`rawWidth`/`rawHeight`）、`zRotate` 包围盒宽高（`width`/`height`）与居中参考坐标（`centerX`/`centerY`）。支持 `inputPath` 批量测量最多 2000 条，以及 `outputPath` 输出测量结果到 JSON 文件仅返回摘要。 |
+| `list_danmakus({selectedOnly?, ids XOR idsPath?, offset?, limit?, outputPath?, idsOnly?})` | 读取当前选择或全部弹幕。`ids` 支持数组或压缩范围字符串（如 `"1~3,7,19"`），`idsPath` 从文件读取白名单；`idsOnly` 仅返回总数与压缩 `ids`；`outputPath` 直接由桌面端写出全量 JSON 到文件（不受 500 条分页上限限制）。 |
 | `apply_field_update({field, method})` | `field` 为要编辑的字段路径，`method` 为赋值/运算/随机/`$` 表达式，或 `{ "op": "upset", "seed?": 数字 }`。编辑当前选择。 |
-| `apply_field_updates({steps})` | `steps` 为二维数组 `[[{ field, method }, ...], ...]`。在单次撤销步骤内按步更新多字段；同一步内共享步前原值快照（支持互换/交叉引用，字段不可重复），步间按顺序传递结果；支持全部字段与 `upset`，任一项失败整批回滚。 |
-| `create_danmakus({danmaku XOR jsonPath, relativeToCurrentTime})` | `danmaku` 为弹幕对象或对象数组，`jsonPath` 为本机 JSON 文件路径，二者必选其一；`relativeToCurrentTime` 决定是否将整批弹幕对齐到当前播放头。直接创建弹幕。 |
-| `create_generated_danmakus({quantity, rules, relativeToCurrentTime?})` | `quantity` 为生成数量，`rules` 为字段生成规则；`relativeToCurrentTime` 控制是否相对当前播放头创建。按规则生成弹幕。 |
-| `delete_danmakus({ids?})` | `ids` 指定要删除的弹幕 ID；省略时删除当前选择。 |
-| `select_by_command({command})` | 筛选命令。支持按 `id`、文本、数值范围等重新选择匹配的弹幕。 |
-| `update_current_time({currentTime})` | `currentTime` 为目标播放头时间，单位毫秒。 |
+| `apply_field_updates({steps XOR inputPath})` | `steps` 为二维数组 `[[{ field, method }, ...], ...]`，也可用 `inputPath` 从 JSON 文件（`{ steps }` 或二维数组）读取。在单次撤销步骤内按步更新多字段；同一步内共享步前原值快照，步间按顺序传递结果；任一项失败整批回滚。 |
+| `create_danmakus({danmaku XOR jsonPath, alignToTimeMs?})` | 推荐传 `jsonPath` 从本机 JSON 文件创建（最大 32 MiB / 10,000 条，桌面端直接读取不占上下文），或内联传 `danmaku`；省略 `alignToTimeMs` 时保留绝对 `startTime`，传入 `alignToTimeMs`（毫秒）时将整批最早的弹幕对齐到该时间点并自动分配层级。 |
+| `create_generated_danmakus({(quantity, rules) XOR inputPath, alignToTimeMs?})` | 按 creationTools 规则引擎生成并创建弹幕（最多 10,000 条）。支持内联 `quantity`+`rules` 或通过 `inputPath` 从 JSON 文件读取 `{ quantity, rules, alignToTimeMs? }`；省略 `alignToTimeMs` 时保留规则生成的绝对 `startTime`（未提供 `startTime` 规则时默认从 `0 ms` 开始每条 +100 ms），传入 `alignToTimeMs`（毫秒）时对齐到该时间点并自动分配层级。 |
+| `delete_danmakus({ids XOR inputPath?})` | `ids` 支持数组或压缩范围字符串（如 `"1~3,7,19"`），`inputPath` 从 JSON 文件读取 ID 列表或弹幕对象数组；省略时删除当前选择。 |
+| `select_by_command({command})` | 筛选命令（可省略 `/s`）。`id` 与数值字段统一支持单值、区间（`1~3,7,19`）、半开区间（`10~`/`~5000`），并支持 `all`/`none`/`selecting` 及直接 `stroke`/`easing` 值。 |
 | `update_editor_settings({screenWidth?, screenHeight?, maxLayers?})` | `screenWidth`、`screenHeight` 设置画布像素宽高；`maxLayers` 设置最大层数，决定自动分配的层级上限 |
 | `save_folder_project({})` | 无参数。保存当前文件夹工程；单文件工程不支持。 |
 | `backup_folder_project({})` | 无参数。备份当前文件夹工程到工程的 `backup` 目录；单文件工程不支持。 |
-| `get_editor_logs({type?, offset?, limit?})` | `type` 可筛选日志类型；`offset`、`limit` 用于分页。读取当前会话日志。 |
-| `list_history_snapshots({})` | 无参数。列出可读取的历史快照。 |
-| `get_history_snapshot({snapshotId, offset?, limit?})` | `snapshotId` 指定快照；`offset`、`limit` 用于分页读取快照中的弹幕。 |
+| `get_editor_logs({type?, offset?, limit?, outputPath?})` | 读取当前会话日志；传入 `outputPath` 时导出到 JSON 文件并仅返回摘要（不受 500 条限制）。 |
+| `list_history_snapshots({outputPath?})` | 列出可读取的历史快照（涉及 ID 压缩为范围字符串）；传入 `outputPath` 时写出到 JSON 文件并仅返回摘要。 |
+| `get_history_snapshot({snapshotId, offset?, limit?, outputPath?})` | 按快照 ID 分页读取弹幕，或传入 `outputPath` 直接由桌面端写出快照弹幕 JSON 到文件并仅返回摘要。 |
 | `apply_stroke({width, color})` | `width` 为描边宽度，`color` 为描边颜色。为当前选择生成描边副本。 |
 | `center_danmakus({axis, scope?})` | `axis=x` 居中 X 坐标（沿画布垂直中轴线左右居中，对应工具栏“垂直居中”）；`axis=y` 居中 Y 坐标（沿画布水平中轴线上下居中，对应工具栏“水平居中”）；`scope` 指定起点 `S`、终点 `E` 或两端 `B`。居中当前选择。 |
 | `copy_coordinates({direction?})` | 可选 `direction` 指定坐标复制方向。复制当前选择的起点/终点坐标。 |
@@ -244,10 +266,10 @@ MCP 视频导出（`export_video`、`get_video_export_status`、`cancel_video_ex
 | `calculate_rotation({})` | 无参数。根据当前选择的起终点坐标计算运动角度。 |
 | `set_movement_length({length, angle?})` | `length` 为运动长度，`angle` 为可选角度。按长度和角度设置当前选择的运动终点。 |
 | `lock_movement_angle({changedAxis, angle?})` | `changedAxis` 指定正在修改的坐标轴，`angle` 为可选运动角度。修改一轴时保持运动角度。 |
-| `split_danmakus({mode})` | `mode` 为 `line`、`letter` 或 `time`。按行、字或按 `currentTime` 时间分割当前选择 |
+| `split_danmakus({mode, timeMs?})` | `mode` 为 `line`、`letter` 或 `time`。按行、按字或按指定时间点 `timeMs`（毫秒）分割当前选择；`mode="time"` 时必填 `timeMs`，其他模式不可传入 `timeMs`。 |
 | `undo_edit({})` | 无参数。撤销最近一次编辑操作，并恢复当时的选择。 |
 | `redo_edit({})` | 无参数。重做最近一次撤销的编辑操作，并恢复当时的选择。 |
-| `get_frame({timeMs, maxDimension?})` | `timeMs` 指定渲染时间，单位毫秒；`maxDimension` 为可选图片最大尺寸。获取指定时间的画面图片，不改变主窗口播放头。 |
+| `get_frame({timeMs, maxDimension?, outputPath?, returnImage?})` | 渲染指定时间帧（JPEG）。传 `outputPath`（推荐 `.jpg`/`.jpeg`）保存到文件并默认 `returnImage=false` 不占图像上下文；不传 `outputPath` 时默认返回图片内容。 |
 | `export_video({outputPath, startMs?, endMs?, width?, height?, fps?, quality?, useWebgl?, waitMs?})` | 导出当前工程为 `.mp4`（H.264）。`outputPath` 必填且须为 `.mp4`（自动创建父目录）；支持 `waitMs`（0~60000 ms，默认 15000）等待完成或超时转后台并返回 `jobId`；导出开始即锁定弹幕快照，不阻塞继续编辑。 |
 | `get_video_export_status({jobId?, waitMs?})` | 只读查询当前或指定 `jobId` 视频导出任务的实时进度、速度统计与状态；可传 `waitMs`（0~60000 ms，默认 0）长轮询等待完成。 |
 | `cancel_video_export({jobId?})` | 中止当前或指定 `jobId` 的运行中视频导出任务，并等待编码器、独立渲染窗口和临时文件句柄彻底清理完成后返回。 |

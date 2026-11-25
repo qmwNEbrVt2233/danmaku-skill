@@ -7,24 +7,26 @@
 - **按效果需要选择数量。** 一条弹幕是一个 DOM 元素。高密度逐帧会频繁创建和移除节点，同屏大量移动弹幕也会增加预览负担；通常不必因此限制设计，若预期会达到极端数量请进行优化。
 - **先规划定位与层级。** MCP 坐标是画布像素，字号也不会按宽高比例缩放。弹幕都以文字框左上角作为变换锚点。建立完整构图前确认画布尺寸、坐标约定、前后层级和 3D 翻转效果。
 - **每个阶段及时保存或备份。** 完成一段打轴、一个镜头/构图或一批生成并检查后，立即调用 `save_folder_project({})` 或 `backup_folder_project({})`。这两项仅适用于文件夹工程；本地工程也需要恢复点。若是单文件工程，应在制作完成后提醒用户导出工程以避免工作丢失
-- **批量生成并检查。** 规则重复时用 `create_generated_danmakus`，减少逐条调用；完成后查看操作结果，必要时用 `list_danmakus`、`get_frame` 检查数量、字段和目标时刻画面。单个生成批次作为一次编辑/撤销操作。
+- **程序生成 + 外部文件优先。** 需要生成多段轨迹、逐帧动画、复杂排版或批量变换现有弹幕时，优先编写 Python/Node 脚本处理本机 JSON 文件再调用 MCP：例如用 `list_danmakus({ selectedOnly: false, outputPath })` 导出当前工程，用 `measure_text({ inputPath, outputPath })` 批量测字宽与居中坐标，最后通过 `create_danmakus({ jsonPath })`、`create_generated_danmakus({ inputPath })` 或 `apply_field_updates({ inputPath })` 一次性提交，既精确又节省上下文。单个批次或 `create_generated_danmakus` 均作为一次独立撤销操作。
+- **规则简单时直接生成并检查。** 单一公式能表达的规则用 `create_generated_danmakus`（支持最多 10,000 条），减少逐条调用；完成后利用返回的压缩 ID 范围（如 `"1~3,7,19"`），结合 `select_by_command`、`list_danmakus` 或 `get_frame` 检查数量、字段和目标时刻画面。
 
 ## 连续运动与路径近似
 
 一条 MCP 弹幕只有一组 start/end 坐标，沿一条直线运动，时间进度按 `speedup` 或 `speeddown` 二次缓动。需要多段路径时，在段与段之间安排多个弹幕：上一段的终点和下一段的起点相同，后段 `startTime` 接续前段的到达时间（前段 `startTime + delay + moveDuration`）。按 `animation.duration` 覆盖各段运动时间，必要时让两段生命周期轻微重叠，并用 `get_frame` 检查接缝。
 
-段与段之间不需要固定增加额外寿命；先检查接缝，只有画面确实出现空隙时才调整 `duration` 或时间安排。路径可用少量直线段近似：将各段端点放在期望曲线上，按关键点时间安排 `startTime`，必要时用生成表达式计算坐标。单段运动本身带二次缓动，许多柔和弯曲可以用少量采样表达；需要更细腻的曲线时也可以增加采样密度。
+段与段之间不需要固定增加额外寿命；先检查接缝，只有画面确实出现空隙时才调整 `duration` 或时间安排。路径可用少量直线段近似：将各段端点放在期望曲线上，按关键点时间安排 `startTime`，必要时用生成表达式计算坐标，或用脚本直接算出全部段与衔接时间戳写入 JSON 后通过 `create_danmakus({ jsonPath })` 一次导入。单段运动本身带二次缓动，许多柔和弯曲可以用少量采样表达；需要更细腻的曲线时也可以增加采样密度。
 
 ## 逐帧动画
 
-逐帧可以通过 `create_generated_danmakus` 创建一组短时弹幕，每条代表一个采样帧。用 `startTime` 的 `relative` 规则设置帧间距（例如 `"step": "+50"` 代表约 20 帧/秒）；用 `range.expression` 计算每帧的位置、字号或颜色，用 `content.text` 模板生成帧文字；用 `animation.duration` 设为帧间隔附近的时长。若帧只需静止显示，令每条弹幕 `transform.start` 与 `transform.end` 相同。
+逐帧动画有两种高效做法：
+1. **程序脚本 + `create_danmakus({ jsonPath })`（复杂图形/多角色/分段控制首选）**：用脚本逐帧计算坐标、颜色、文字与尺寸，写出标准弹幕 JSON 数组后直接由 `jsonPath` 导入（单次最高 32 MiB / 10,000 条）。若涉及文本居中或动态排版，可先用 `measure_text({ inputPath, outputPath })` 批量测量再回填坐标。
+2. **`create_generated_danmakus`（规律公式首选）**：创建一组短时弹幕，每条代表一个采样帧。用 `startTime` 的 `relative` 规则设置帧间距（例如 `"step": "+50"` 代表约 20 帧/秒）；用 `range.expression` 计算每帧的位置、字号或颜色，用 `content.text` 模板生成帧文字；用 `animation.duration` 设为帧间隔附近的时长。若帧只需静止显示，令每条弹幕 `transform.start` 与 `transform.end` 相同。
 
 示意结构（具体坐标表达式按作品调整）：
 
 ```json
 {
   "quantity": 20,
-  "relativeToCurrentTime": false,
   "rules": {
     "startTime": { "mode": "relative", "start": 1000, "step": "+50" },
     "animation.duration": { "mode": "range", "start": 50, "end": 50 },
@@ -40,7 +42,7 @@
 
 逐帧需要保证同一索引的 start/end 坐标相同；示例中对应字段使用相同的 `range` 首尾值，因此每条都是静止采样点。若需要每帧的状态由复杂公式决定，可对 start/end 对应字段使用相同表达式，并为两条规则提供相同的 `start`、`end`。
 
-帧间隔可按动作需要选择，例如 50ms（20fps）或约 33ms（30fps）。逐帧会频繁创建和移除 DOM 元素，可能影响预览流畅度；一般规模无需刻意降帧，若短时间内达到数千次节点更新，再考虑降低密度或拆分预览。逐帧导出会逐帧计算，耗时较长但不影响成片质量。
+帧间隔可按动作需要选择，例如 50ms（20fps）、33ms（30fps）或 17ms（60fps）。
 
 ## 近似匀速
 
