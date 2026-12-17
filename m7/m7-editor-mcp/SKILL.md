@@ -17,4 +17,4 @@ Use the number of danmakus that best expresses the result; do not let broad perf
 
 Feature descriptions and user-facing terminology are maintained in `src/components/preference/about.vue`. When changing this skill after product changes, compare it with that file and the relevant MCP/generator/renderer source. This skill documents interface behavior, rendering semantics, and practical mappings from common animation techniques to available MCP operations.
 
-This skill is designed for m7-editor_v1.12.0. If necessary, you can go to [repository](https://github.com/qmwNEbrVt2233/m7-editor) to view the specific definition and behavior of the source code.
+This skill is designed for m7-editor_v2.0.0. If necessary, you can go to [repository](https://github.com/qmwNEbrVt2233/m7-editor) to view the specific definition and behavior of the source code.

@@ -24,10 +24,9 @@
 弹幕在 `[startTime, startTime + duration]` 区间内可见。设 `t = 当前时间 - startTime`：
 
 - `t <= delay` 时运动进度为 0，弹幕留在起点。
-- `moveDuration > 0` 时，运动进度为 `clamp((t - delay) / moveDuration, 0, 1)`。
+- 运动进度为 `clamp((t - delay) / moveDuration, 0, 1)`。
 - `easing = speedup` 时进度再变为 `p²`（慢到快）；`speeddown` 时为 `1 - (1 - p)²`（快到慢）。
 - 位置按缓动后进度在 start/end 坐标间线性插值。因而单条弹幕沿直线坐标移动，但时间到位移的变化为二次曲线。
-- `moveDuration <= 0` 时直接将进度设为 1，代码不会再检查 `delay`。需要延迟后瞬移或用延迟控制层级时，把 `moveDuration` 设为 `1`，不要设为 `0`。
 - `duration` 控制可见寿命，不等于运动耗时；运动结束后弹幕仍可停留到寿命结束。
 
 ## 画布、坐标和 3D 透视

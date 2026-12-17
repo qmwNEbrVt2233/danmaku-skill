@@ -50,9 +50,9 @@ MCP 的缓动只有 `speedup`（`p²`）和 `speeddown`（`1 - (1-p)²`），没
 
 ## 控制层级与延迟瞬移
 
-需要利用延迟预先布置对象时，渲染器对 `moveDuration <= 0` 会直接把进度设成 1，跳过 `delay` 判断；要保留延迟，应设置 `animation.moveDuration: 1`（毫秒），并把 `animation.delay` 设成所需等待时间。`duration` 要足够长以覆盖这段延迟和之后的可见时间。
+需要利用延迟预先布置对象时，应设置 `animation.moveDuration: 0`（毫秒），并把 `animation.delay` 设成所需等待时间。`duration` 要足够长以覆盖这段延迟和之后的可见时间。
 
-例如一条弹幕要延迟 2000ms 后从画布外瞬移到目标点：设 start 为画布外坐标、end 为目标坐标、`delay: 2000`、`moveDuration: 1`，并令 `duration > 2001`。延迟期间弹幕留在起点；到延迟结束后约 1ms 到达终点。若屏外起点仍可能进入画面，应使用目标画布尺寸检查坐标。
+例如一条弹幕要延迟 2000ms 后从画布外瞬移到目标点：设 start 为画布外坐标、end 为目标坐标、`delay: 2000`、`moveDuration: 0`，并令 `duration > 2001`。延迟期间弹幕留在起点；到延迟结束后约 1ms 到达终点。若屏外起点仍可能进入画面，应使用目标画布尺寸检查坐标。
 
 MCP 中实际前后顺序由渲染排序控制：先按 `startTime` 升序，再按 `layer` 升序，序号写入 CSS `z-index`，所以较晚 `startTime` 或同一 `startTime` 下较大的 `layer` 会被分配更大的 `z-index`。优先显式规划这些字段；延迟瞬移不会改变排序键本身。
 
