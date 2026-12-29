@@ -4,11 +4,12 @@
 
 ## 制作规范
 
+- **先确认是否需要合规工程。** 若用户未明示是发 B 站的合规 M7 工程还是仅本地渲染导视频，先向用户确认；若要求合规，生成脚本中必须遵守字号 `10~127`、文本非空且 `<= 255` 字符、有效时长/透明度及目标导出参数下的坐标边界，并在交付前跑 `run_preflight_check` 校验 0 错误。
 - **按效果需要选择数量。** 一条弹幕是一个 DOM 元素。高密度逐帧会频繁创建和移除节点，同屏大量移动弹幕也会增加预览负担；通常不必因此限制设计，若预期会达到极端数量请进行优化。
-- **先规划定位与层级。** MCP 坐标是画布像素，字号也不会按宽高比例缩放。弹幕都以文字框左上角作为变换锚点。建立完整构图前确认画布尺寸、坐标约定、前后层级和 3D 翻转效果。
-- **每个阶段及时保存或备份。** 完成一段打轴、一个镜头/构图或一批生成并检查后，立即调用 `save_folder_project({})` 或 `backup_folder_project({})`。这两项仅适用于文件夹工程；本地工程也需要恢复点。若是单文件工程，应在制作完成后提醒用户导出工程以避免工作丢失
-- **程序生成 + 外部文件优先。** 需要生成多段轨迹、逐帧动画、复杂排版或批量变换现有弹幕时，优先编写 Python/Node 脚本处理本机 JSON 文件再调用 MCP：例如用 `list_danmakus({ selectedOnly: false, outputPath })` 导出当前工程，用 `measure_text({ inputPath, outputPath })` 批量测字宽与居中坐标，最后通过 `create_danmakus({ jsonPath })`、`create_generated_danmakus({ inputPath })` 或 `apply_field_updates({ inputPath })` 一次性提交，既精确又节省上下文。单个批次或 `create_generated_danmakus` 均作为一次独立撤销操作。
-- **规则简单时直接生成并检查。** 单一公式能表达的规则用 `create_generated_danmakus`（支持最多 10,000 条），减少逐条调用；完成后利用返回的压缩 ID 范围（如 `"1~3,7,19"`），结合 `select_by_command`、`list_danmakus` 或 `get_frame` 检查数量、字段和目标时刻画面。
+- **先规划定位与层级，并用编组/轨道组织工程。** MCP 坐标是画布像素，字号也不会按宽高比例缩放。弹幕都以文字框左上角作为变换锚点。复杂场景生成完成后，建议用批量 `manage_groups` / `manage_tracks` 给模块建组、给轨道命名上色，方便用户在编辑器中继续精修；需要对齐用户手动打好的卡点或变速节拍时，可先调 `manage_markers({})` 读取全部时间轴标记，或用 `manage_bpm({ queryBeats: { startMs, endMs, level: "beat" }, outputPath })` 直接导出跨变速段的精确节拍时间表供生成脚本对齐。
+- **每个阶段及时保存或备份。** 完成一段打轴、一个镜头/构图或一批生成并检查后，立即调用 `save_folder_project({})` 或 `backup_folder_project({})`。这两项仅适用于文件夹工程；本地工程也需要恢复点。若是单文件工程，应在制作完成后提醒用户导出工程以避免工作丢失。
+- **程序生成 + 外部文件优先。** 需要生成多段轨迹、逐帧动画、复杂排版或批量变换现有弹幕时，优先编写 Python/Node 脚本处理本机 JSON 文件再调用 MCP：例如用 `list_danmakus({ outputPath })` 导出当前工程，用 `measure_text({ inputPath, outputPath })` 批量测字宽与居中坐标，最后通过 `create_danmakus({ jsonPath })`、`create_generated_danmakus({ inputPath })` 或 `apply_field_updates({ select, inputPath })` 一次性提交，既精确又节省上下文。单个批次或 `create_generated_danmakus` 均作为一次独立撤销操作，且不会干扰用户在界面上的选区。
+- **规则简单时直接生成并用多帧拼图检查。** 单一公式能表达的规则用 `create_generated_danmakus`（支持最多 10,000 条）；完成后利用返回的压缩 ID 范围（如 `"1~3,7,19"`），直接传给 `list_danmakus({ ids })` 或各编辑工具的 `ids` / `select` 参数，并用 `get_frame({ range: { startMs, endMs, count: 6 } })` 一次性查看整段动画网格拼图。
 
 ## 连续运动与路径近似
 
@@ -60,8 +61,8 @@ MCP 中实际前后顺序由渲染排序控制：先按 `startTime` 升序，再
 
 需要制作变色效果时，首选使用两条弹幕叠加的方法制作，一条作为起始色，一条作为终点色，两条弹幕使用相同的运动变换，叠加透明度变化即可做出变色效果。在使用 `create_generated_danmakus` 制作逐帧动画时可通过颜色字段自动混色功能
 
-遮罩颜色滤镜可使用遮罩模板制作，如#FFFFFF 透明度 0.2 的遮罩可使低层级弹幕更亮。
-如果需要更精细的控制，建议使用 `split_danmakus` 时间分割后再使用 `select_by_command` 再行筛选，最后使用 `apply_field_update` 操作颜色字段，如：FFFFFF@0.2
+遮罩颜色滤镜可使用遮罩模板制作，如 `#FFFFFF` 透明度 0.2 的遮罩可使低层级弹幕更亮。
+如果需要更精细的控制，建议使用 `split_danmakus` 时间分割后，直接在 `apply_field_update` 中通过 `select` 筛选目标（例如按 `startTime` 或 `group` 过滤）并操作颜色字段，如：`FFFFFF@0.2`。
 
 
 ## 常用模板
